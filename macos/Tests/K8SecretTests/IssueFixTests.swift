@@ -281,40 +281,41 @@ final class DeploymentIdentityTests: XCTestCase {
 
 // MARK: - #10 · a retried port forward should come back on the same port
 
+/// Holds a loopback port open, the way another process would. Kept at file
+/// scope: inside an XCTestCase, `bind` would resolve to NSObject.bind.
+private final class Listener {
+    let fd: Int32
+    let port: Int
+
+    init?() {
+        fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard fd >= 0 else { return nil }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 1) == 0 else { close(fd); return nil }
+        var out = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &out) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        }
+        port = Int(UInt16(bigEndian: out.sin_port))
+    }
+
+    func stop() { close(fd) }
+}
+
 /// Retrying a forward — automatically after a disconnect, or with the Retry
 /// button after a failure — picked a fresh random port, so every open tab,
 /// bookmark and client pointed at the old one broke.
 @MainActor
 final class PortForwardRetryPortTests: XCTestCase {
-
-    /// Holds a loopback port open, the way another process would.
-    private final class Listener {
-        let fd: Int32
-        let port: Int
-
-        init?() {
-            fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-            guard fd >= 0 else { return nil }
-            var addr = sockaddr_in()
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = 0
-            addr.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
-            let bound = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard bound == 0, listen(fd, 1) == 0 else { close(fd); return nil }
-            var out = sockaddr_in()
-            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-            _ = withUnsafeMutablePointer(to: &out) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
-            }
-            port = Int(UInt16(bigEndian: out.sin_port))
-        }
-
-        func stop() { close(fd) }
-    }
 
     func testAPortSomeoneIsListeningOnIsNotFree() throws {
         let listener = try XCTUnwrap(Listener())
